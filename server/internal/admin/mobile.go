@@ -93,6 +93,7 @@ type mobileAPI struct {
 	asr       SpeechRecognizer
 
 	mu       sync.Mutex
+	presence map[string]mobilePresence
 	sessions map[string]*mobileSession
 	server   *AdminServer
 	bus      event.Subscriber
@@ -207,6 +208,7 @@ func (m *mobileAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		mobileError(w, 401, "请重新配对")
 		return
 	}
+	defer m.trackConnection(device)()
 	path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/mobile/v1/"), "/")
 	parts := strings.Split(path, "/")
 	if path == "tasks" {

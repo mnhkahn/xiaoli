@@ -72,11 +72,11 @@ func dashboardHTML(user map[string]any) string {
       <div class="device-row">
         <label class="muted" for="device">设备列表</label>
         <select id="device"></select>
-        <div class="row"><button id="refresh">刷新</button><button id="createPairing" class="primary">添加学习平板</button></div>
+        <div class="row"><button id="refresh">刷新</button><button id="createPairing" class="primary">添加设备</button></div>
       </div>
       <div id="pairingCard" class="pairing-card">
-        <img id="pairingQR" alt="学习平板配对二维码">
-        <div class="stack"><strong>用学习平板的“扫描二维码”完成绑定</strong><span id="pairingExpiry" class="muted"></span><textarea id="pairingPayload" readonly aria-label="配对二维码内容"></textarea></div>
+        <img id="pairingQR" alt="设备配对二维码">
+        <div class="stack"><strong>用小李扫码或粘贴配对码完成连接</strong><span id="pairingExpiry" class="muted"></span><textarea id="pairingPayload" readonly aria-label="配对二维码内容"></textarea></div>
       </div>
     </section>
     <section>
@@ -270,19 +270,25 @@ func dashboardHTML(user map[string]any) string {
         return;
       }
       const current = selectedChannel();
-      $("device").innerHTML = channels.map(channel => {
+      $("device").replaceChildren(...channels.map(channel => {
         const caps = channel.capabilities || {};
-        const deviceID = channel.device_id || "";
-        const label = (channel.display_name || channel.id) + " [" + channel.type + "] " + (caps.tools ? "ready" : channel.status || "");
-        return "<option value=\"" + channel.id + "\" data-device-id=\"" + deviceID + "\">" + label + "</option>";
-      }).join("");
+        const option = document.createElement("option");
+        option.value = channel.id;
+        option.dataset.deviceId = channel.device_id || "";
+        const status = channel.status === "online" ? "在线" : channel.status === "offline" ? "离线" : channel.status || "";
+        option.textContent = (channel.display_name || channel.id) + " [" + channel.type + "] " + (caps.tools ? "ready" : status);
+        if (channel.type === "android" && channel.last_activity) option.textContent += " · " + new Date(channel.last_activity * 1000).toLocaleString();
+        return option;
+      }));
       if (current && channels.some(channel => channel.id === current)) $("device").value = current;
       await loadTools();
       show(data);
     }
     async function loadTools() {
       const id = selectedDevice();
-      if (!id) {
+      const mobile = channels.some(channel => channel.id === selectedChannel() && channel.type === "android");
+      for (const control of ["call", "snapshot", "streamStart", "streamStop", "speak", "speakStop"]) $(control).disabled = mobile || !id;
+      if (!id || mobile) {
         tools = [];
         $("tool").innerHTML = "";
         $("args").value = "{}";

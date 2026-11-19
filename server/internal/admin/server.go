@@ -570,26 +570,57 @@ func (s *AdminServer) handleMe(w http.ResponseWriter, r *http.Request, user map[
 
 func (s *AdminServer) handleChannels(w http.ResponseWriter, r *http.Request, user map[string]any) {
 	channels, err := s.channels(r.Context())
-	if err != nil {
+	paired := s.pairedMobileDevices(user)
+	if err != nil && len(paired) == 0 {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"channels": channels})
+	visible := make([]ChannelInfo, 0, len(channels)+len(paired))
+	seen := make(map[string]bool)
+	for _, channel := range channels {
+		if channel.DeviceID != "" && !s.userCanAccessDevice(user, channel.DeviceID) {
+			continue
+		}
+		visible = append(visible, channel)
+		seen[channel.DeviceID] = true
+	}
+	for _, device := range paired {
+		if !seen[device.DeviceID] {
+			visible = append(visible, mobileChannel(device))
+		}
+	}
+	response := map[string]any{"channels": visible}
+	if err != nil {
+		response["device_error"] = err.Error()
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *AdminServer) handleDevices(w http.ResponseWriter, r *http.Request, user map[string]any) {
 	devices, err := s.deviceController().Devices(r.Context())
-	if err != nil {
+	paired := s.pairedMobileDevices(user)
+	if err != nil && len(paired) == 0 {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
-	visible := make([]Device, 0, len(devices))
+	visible := make([]listedDevice, 0, len(devices)+len(paired))
+	seen := make(map[string]bool)
 	for _, device := range devices {
 		if s.userCanAccessDevice(user, device.DeviceID) {
+			visible = append(visible, listedDevice{Device: device, Online: true})
+			seen[device.DeviceID] = true
+		}
+	}
+	for _, device := range paired {
+		if !seen[device.DeviceID] {
 			visible = append(visible, device)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"devices": visible})
+	response := map[string]any{"devices": visible}
+	if err != nil {
+		response["device_error"] = err.Error()
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *AdminServer) handleTools(w http.ResponseWriter, r *http.Request, user map[string]any) {

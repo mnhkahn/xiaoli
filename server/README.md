@@ -70,7 +70,7 @@ curl -X POST --cookie "xiaoli_admin_session=..." \
   https://xiaoli-server.fly.dev/admin/api/device-pairings
 ```
 
-响应中的 `qr_payload`（`pair_url` 与 5 分钟有效的 `code`）直接编码为二维码；管理台的“添加学习平板”按钮会显示本地生成的 `qr_image`。Android 应用扫描后向 `pair_url` 提交 `code`、`device_id`、`device_name` 和 `device_kind=android`；服务端返回专属 WebSocket URL 和设备 token。
+响应中的 `qr_payload`（`pair_url` 与 5 分钟有效的 `code`）直接编码为二维码；管理台的“添加设备”按钮会显示本地生成的 `qr_image`。Android 应用扫描后向 `pair_url` 提交 `code`、`device_id`、`device_name` 和 `device_kind=android`；服务端返回专属 WebSocket URL 和设备 token。
 
 Android 设备凭证以 token 哈希持久化到 `/data/paired_devices.json`，并关联到创建配对码的 Logto `sub`。它们不需要加入 `ALLOWED_DEVICE_IDS`，且不会使用 ESP32 的全局 `SERVER_AUTH_KEY`。现有 ESP32 保持原有静态白名单和全局 token 流程不变。
 
@@ -91,6 +91,8 @@ Check health:
 curl https://xiaoli-server.fly.dev/health
 curl https://xiaoli-server.fly.dev/xiaozhi/ota/
 ```
+
+管理台的设备与通道列表同时包含当前账号已配对的 Android 手机和既有 WebSocket 设备。手机不需要建立旧 WebSocket 连接；名称、在线/离线和本次服务运行期间的最近活动时间来自已认证的 HTTP/SSE 请求。断开后仍保留配对记录，服务重启后在线状态重新确认。手机不显示远程 MCP/视频控制能力，同一台旧协议平板不会重复列出。
 
 ## Local TUI
 
