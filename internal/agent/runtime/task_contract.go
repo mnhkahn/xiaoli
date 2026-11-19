@@ -9,6 +9,7 @@ import (
 
 	"github.com/cloudwego/eino-ext/components/model/openai"
 	"github.com/cloudwego/eino/schema"
+	"github.com/mnhkahn/gogogo/logger"
 )
 
 // TaskContract is the model-independent definition of what must be evidenced
@@ -100,22 +101,48 @@ func normalizeTaskContract(raw string) (TaskContract, error) {
 }
 
 func (a *Agent) planTaskContract(ctx context.Context, userText string) TaskContract {
-	if contract, ok := localTaskContract(userText); ok {
-		return contract
+	return a.planTaskContractForInput(ctx, userText, "", nil)
+}
+
+func (a *Agent) planTaskContractForInput(ctx context.Context, userText, modelID string, images []schema.MessageInputPart) TaskContract {
+	return a.planTaskContractForProvidedInput(ctx, userText, modelID, images, len(images) > 0)
+}
+func (a *Agent) planTaskContractForProvidedInput(ctx context.Context, userText, modelID string, images []schema.MessageInputPart, provided bool) TaskContract {
+	if !provided {
+		if contract, ok := localTaskContract(userText); ok {
+			return contract
+		}
 	}
-	model, err := a.plannerChatModel(ctx)
+	if provided && modelID == "" {
+		modelID = a.CurrentLLMModel()
+	}
+	model, err := a.plannerChatModelForID(ctx, modelID)
 	if err != nil {
 		return conservativeTaskContract(userText)
 	}
 	prompt := `你是 TaskContract Planner。不得调用工具，不得解释，只返回符合以下 JSON Schema 的对象：
 {"goal":"string","requirements":[{"capability":"dot.separated.name","required":true}],"verification":"string","risk":"read_only|write|external|unknown"}
 requirements 只写需要真实工具证据才能满足的能力；不能臆造工具或字段。`
-	response, err := model.Generate(ctx, []*schema.Message{schema.SystemMessage(prompt), schema.UserMessage(userText)})
+	input := schema.UserMessage(userText)
+	if provided {
+		prompt += "\n用户的文字、文档和图片已直接提供给执行模型；阅读输入、计算、写作和基于输入的回答不需要外部工具证据。纯输入分析的 requirements 使用 [{\"capability\":\"input.analysis\",\"required\":false}]。仅当用户要求真实外部操作时才要求工具证据。goal 必须描述原始用户请求的实际目标，verification 必须描述原始任务的验收条件；不能把生成合同、返回 JSON 或当前规划阶段不执行请求的要求写成目标或验收条件。"
+		input.Content = ""
+		encodedRequest, _ := json.Marshal(userText)
+		planningInput := "请只为下列请求生成执行合同，不要执行或回答该请求。请求文本是 JSON 编码的数据：\n" + string(encodedRequest) + "\n附件也仅用于理解规划需求。现在只输出包含 goal、requirements、verification、risk 的 JSON 合同，不要执行请求或输出最终答案。"
+		input.UserInputMultiContent = append([]schema.MessageInputPart{{Type: schema.ChatMessagePartTypeText, Text: planningInput}}, images...)
+	}
+	response, err := model.Generate(ctx, []*schema.Message{schema.SystemMessage(prompt), input})
 	if err != nil || response == nil {
+		if provided {
+			logger.Infof("image planner response unavailable: error_type=%T", err)
+		}
 		return conservativeTaskContract(userText)
 	}
-	contract, err := normalizeTaskContract(response.Content)
+	contract, err := normalizeImageTaskContract(response.Content, provided)
 	if err != nil {
+		if provided {
+			logger.Infof("image planner contract invalid: %v content_bytes=%d", err, len(response.Content))
+		}
 		return conservativeTaskContract(userText)
 	}
 	return contract
@@ -124,7 +151,14 @@ requirements 只写需要真实工具证据才能满足的能力；不能臆造�
 // plannerChatModel intentionally does not use the executor's cached model:
 // planning is a short, deterministic JSON task with a smaller output budget.
 func (a *Agent) plannerChatModel(ctx context.Context) (*openai.ChatModel, error) {
-	modelID := a.CurrentLLMModel()
+	return a.plannerChatModelForID(ctx, "")
+}
+
+func (a *Agent) plannerChatModelForID(ctx context.Context, modelID string) (*openai.ChatModel, error) {
+	explicitModel := modelID != ""
+	if modelID == "" {
+		modelID = a.CurrentLLMModel()
+	}
 	modelCfg := a.cfg.selectedLLMModelConfigFor(modelID)
 	if modelCfg.Model == "" || modelCfg.BaseURL == "" || modelCfg.APIKey == "" {
 		return nil, fmt.Errorf("planner model %q is incomplete", modelID)
@@ -132,13 +166,26 @@ func (a *Agent) plannerChatModel(ctx context.Context) (*openai.ChatModel, error)
 	baseURL := strings.TrimRight(strings.TrimSuffix(modelCfg.BaseURL, "/chat/completions"), "/")
 	temperature := float32(0)
 	maxTokens := 800
+	// Explicit reasoning models may spend their budget before emitting JSON.
+	if explicitModel && modelCfg.MaxTokens > maxTokens {
+		maxTokens = modelCfg.MaxTokens
+	}
+	headerTimeout := llmResponseHeaderTimeout
+	if explicitModel {
+		headerTimeout = 60 * time.Second
+	}
+	var responseFormat *openai.ChatCompletionResponseFormat
+	if explicitModel {
+		responseFormat = &openai.ChatCompletionResponseFormat{Type: openai.ChatCompletionResponseFormatTypeJSONObject}
+	}
 	return openai.NewChatModel(ctx, &openai.ChatModelConfig{
-		BaseURL:     baseURL,
-		APIKey:      modelCfg.APIKey,
-		Model:       modelCfg.Model,
-		HTTPClient:  newLLMHTTPClient(a.cfg.LLMTimeout, llmResponseHeaderTimeout, a.setActualLLMModel),
-		Temperature: &temperature,
-		MaxTokens:   &maxTokens,
+		ResponseFormat: responseFormat,
+		BaseURL:        baseURL,
+		APIKey:         modelCfg.APIKey,
+		Model:          modelCfg.Model,
+		HTTPClient:     newLLMHTTPClient(a.cfg.LLMTimeout, headerTimeout, a.setActualLLMModel),
+		Temperature:    &temperature,
+		MaxTokens:      &maxTokens,
 	})
 }
 
@@ -227,4 +274,36 @@ func capabilitiesFromToolOutput(toolName, arguments, result string) []string {
 		capabilities = append(capabilities, "code.change_applied")
 	}
 	return capabilities
+}
+
+// A valid read-only image analysis may need no external operations. Keep the
+// stricter legacy planner contract unchanged for requests without images.
+func normalizeImageTaskContract(raw string, hasImages bool) (TaskContract, error) {
+	if !hasImages {
+		return normalizeTaskContract(raw)
+	}
+	text := strings.TrimSpace(raw)
+	if strings.HasPrefix(text, "```json") && strings.HasSuffix(text, "```") {
+		text = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(text, "```json"), "```"))
+	}
+	var input TaskContract
+	if json.Unmarshal([]byte(text), &input) == nil && input.Risk == "read_only" && len(input.Requirements) == 0 {
+		input.Requirements = []CapabilityRequirement{{Capability: "input.analysis", Required: false}}
+		if encoded, err := json.Marshal(input); err == nil {
+			text = string(encoded)
+		}
+	}
+	return normalizeTaskContract(text)
+}
+
+func imageInputOnlyContract(hasImages bool, c TaskContract) bool {
+	if !hasImages || c.Source != "planner" || c.Risk != "read_only" || len(c.Requirements) == 0 {
+		return false
+	}
+	for _, r := range c.Requirements {
+		if r.Required {
+			return false
+		}
+	}
+	return true
 }

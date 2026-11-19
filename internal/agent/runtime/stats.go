@@ -558,7 +558,9 @@ func (w *toolCounter) InvokableRun(ctx context.Context, argumentsInJSON string, 
 	step := 0
 	start := time.Now()
 	sessionID := runEventSessionID(ctx)
+	callID := fmt.Sprintf("%s-%d", w.toolName, start.UnixNano())
 	_ = publishRunEvent(ctx, w.eventBus, agentevent.TypeAgentToolStarted, sessionID, map[string]any{
+		"call_id":   callID,
 		"name":      w.toolName,
 		"category":  w.category,
 		"arguments": argumentsInJSON,
@@ -583,6 +585,7 @@ func (w *toolCounter) InvokableRun(ctx context.Context, argumentsInJSON string, 
 		logTraceToolEnd(ctx, step, w.toolName, w.category, len(result), time.Since(start), err, result)
 	}
 	data := map[string]any{
+		"call_id":    callID,
 		"name":       w.toolName,
 		"category":   w.category,
 		"arguments":  argumentsInJSON,
@@ -594,6 +597,11 @@ func (w *toolCounter) InvokableRun(ctx context.Context, argumentsInJSON string, 
 	}
 	if err != nil {
 		data["error"] = err.Error()
+	}
+	if err == nil {
+		if sources := toolSources(w.toolName, argumentsInJSON, result); len(sources) > 0 {
+			data["sources"] = sources
+		}
 	}
 	_ = publishRunEvent(ctx, w.eventBus, agentevent.TypeAgentToolFinished, sessionID, data)
 	if err == nil {

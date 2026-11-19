@@ -944,12 +944,20 @@ func (a *Agent) NewSession(ctx context.Context, channelName, deviceID string) (s
 }
 
 type ChatOptions struct {
+	DisableMemory bool
+	ProvidedInput bool
+	Model         string
+	UserImages    []schema.MessageInputPart
+
 	MaxIterations int
 	Channel       string
 	SessionID     string
 	Stream        func(delta string) bool
-	SendTarget    agentchannel.SendTarget
-	DisabledTools []string
+	// Thinking is opt-in; existing channels retain their current output.
+	Thinking             func(delta string) bool
+	ResponseInstructions string
+	SendTarget           agentchannel.SendTarget
+	DisabledTools        []string
 }
 
 func (a *Agent) ChatWithContext(ctx context.Context, conversationID string, deviceID string, userText string) (string, error) {
@@ -957,6 +965,9 @@ func (a *Agent) ChatWithContext(ctx context.Context, conversationID string, devi
 }
 
 func (a *Agent) ChatWithContextOptions(ctx context.Context, conversationID string, deviceID string, userText string, opts ChatOptions) (string, error) {
+	if opts.DisableMemory {
+		ctx = context.WithValue(ctx, disablePersonalMemoryKey{}, true)
+	}
 	if conversationID == "" {
 		conversationID = deviceID
 	}
@@ -999,7 +1010,7 @@ func (a *Agent) ChatWithContextOptions(ctx context.Context, conversationID strin
 			contractState = TaskContractState{Contract: conservativeTaskContract(userText), Status: "active"}
 		}
 	} else {
-		contractState = TaskContractState{Contract: a.planTaskContract(ctx, userText), Status: "active"}
+		contractState = TaskContractState{Contract: a.planTaskContractForProvidedInput(ctx, userText, opts.Model, opts.UserImages, opts.ProvidedInput || len(opts.UserImages) > 0), Status: "active"}
 	}
 	if contractState.Status == "" || contractState.Status == "complete" || contractState.Status == "unverified" {
 		contractState.Status = "active"
@@ -1016,7 +1027,11 @@ func (a *Agent) ChatWithContextOptions(ctx context.Context, conversationID strin
 		"text":            userText,
 	})
 
+	inputOnly := imageInputOnlyContract(opts.ProvidedInput || len(opts.UserImages) > 0, contractState.Contract)
 	history := a.memory.Load(ctx, memoryID)
+	if opts.ProvidedInput {
+		history = trimMobileHistory(history, 8<<20)
+	}
 
 	var epochToday string
 	if usingSession {
@@ -1049,13 +1064,26 @@ func (a *Agent) ChatWithContextOptions(ctx context.Context, conversationID strin
 		msgs = append(msgs, schema.SystemMessage(a.cfg.LLMPrompt))
 	}
 	msgs = append(msgs, schema.SystemMessage(a.buildEnvContext(channelName, deviceID)))
-	msgs = append(msgs, schema.SystemMessage(a.toolGuide(true)))
+	if !inputOnly {
+		msgs = append(msgs, schema.SystemMessage(a.toolGuide(true)))
+	}
 	if memories := a.loadMemories(ctx, channelName, deviceID); memories != "" {
 		msgs = append(msgs, schema.SystemMessage(memories))
 	}
 	msgs = append(msgs, history...)
 	executorInstruction := taskContractExecutorInstruction(contractState)
-	msgs = append(msgs, schema.SystemMessage(executorInstruction), schema.UserMessage(userText))
+	if inputOnly {
+		executorInstruction = "本轮无需调用工具。直接分析用户提供的图片和文字，回答用户的原始请求。规划阶段的 JSON 输出格式和禁止执行请求的约束仅适用于规划阶段，不适用于当前回复。最终输出遵循用户要求；看不清的内容明确说明，不要编造。"
+	}
+	userMessage := schema.UserMessage(userText)
+	if len(opts.UserImages) > 0 {
+		userMessage.Content = ""
+		userMessage.UserInputMultiContent = append([]schema.MessageInputPart{{Type: schema.ChatMessagePartTypeText, Text: userText}}, opts.UserImages...)
+	}
+	if opts.ResponseInstructions != "" {
+		msgs = append(msgs, schema.SystemMessage(opts.ResponseInstructions))
+	}
+	msgs = append(msgs, schema.SystemMessage(executorInstruction), userMessage)
 
 	var askHolder *agentbuiltin.AskDataHolder
 	ctx, askHolder = agentbuiltin.NewAskDataHolder(ctx)
@@ -1074,9 +1102,12 @@ func (a *Agent) ChatWithContextOptions(ctx context.Context, conversationID strin
 		ctx = agentchannel.WithSendTarget(ctx, opts.SendTarget)
 	}
 
-	einoTools := filterDisabledTools(ctx, a.toolsForChat(ctx, memoryID, deviceID, channelName), opts.DisabledTools)
+	var einoTools []tool.BaseTool
+	if !inputOnly {
+		einoTools = filterDisabledTools(ctx, a.toolsForChat(ctx, memoryID, deviceID, channelName), opts.DisabledTools)
+	}
 
-	chatModel, modelID, err := a.chatModel(ctx)
+	chatModel, modelID, err := a.chatModelForID(ctx, opts.Model)
 	if err != nil {
 		return "", fmt.Errorf("create chat model: %w", err)
 	}
@@ -1141,12 +1172,17 @@ func (a *Agent) ChatWithContextOptions(ctx context.Context, conversationID strin
 				msgs = append(msgs, schema.SystemMessage(a.cfg.LLMPrompt))
 			}
 			msgs = append(msgs, schema.SystemMessage(a.buildEnvContext(channelName, deviceID)))
-			msgs = append(msgs, schema.SystemMessage(a.toolGuide(true)))
+			if !inputOnly {
+				msgs = append(msgs, schema.SystemMessage(a.toolGuide(true)))
+			}
 			if memories := a.loadMemories(ctx, channelName, deviceID); memories != "" {
 				msgs = append(msgs, schema.SystemMessage(memories))
 			}
 			msgs = append(msgs, history...)
-			msgs = append(msgs, schema.SystemMessage(executorInstruction), schema.UserMessage(userText))
+			if opts.ResponseInstructions != "" {
+				msgs = append(msgs, schema.SystemMessage(opts.ResponseInstructions))
+			}
+			msgs = append(msgs, schema.SystemMessage(executorInstruction), userMessage)
 		}
 	}
 
@@ -1162,7 +1198,7 @@ func (a *Agent) ChatWithContextOptions(ctx context.Context, conversationID strin
 		ModelRetryConfig: newLLMRetryConfig(),
 	}
 	agentCfg.Handlers = append(agentCfg.Handlers, newToolOutputBudgetMiddleware(a.toolOutputs, modelCfg))
-	if a.skillMW != nil {
+	if a.skillMW != nil && !inputOnly {
 		agentCfg.Handlers = append(agentCfg.Handlers, a.skillMW)
 	}
 	if len(einoTools) > 0 {
@@ -1263,6 +1299,13 @@ func (a *Agent) ChatWithContextOptions(ctx context.Context, conversationID strin
 							streamUsage = &usage
 						}
 					}
+					if chunk != nil && chunk.ReasoningContent != "" && opts.Thinking != nil {
+						if !opts.Thinking(chunk.ReasoningContent) {
+							firstTokenTimer.Stop()
+							cancelAttempt()
+							return "", context.Canceled
+						}
+					}
 					if chunk != nil && chunk.Content != "" {
 						streamed.WriteString(chunk.Content)
 						if opts.Stream != nil && !opts.Stream(chunk.Content) {
@@ -1319,9 +1362,12 @@ func (a *Agent) ChatWithContextOptions(ctx context.Context, conversationID strin
 	result = assistantResultAfterRun(result, streamed.String(), ask, confirm)
 
 	updated := append(history,
-		schema.UserMessage(userText),
+		userMessage,
 		result,
 	)
+	if opts.ProvidedInput {
+		updated = trimMobileHistory(updated, 8<<20)
+	}
 	if err := a.memory.Save(ctx, memoryID, updated); err != nil {
 		logger.Infof("memory save failed, not updating epoch: %v", err)
 	} else if epochToday != "" {
@@ -1542,6 +1588,9 @@ func (a *Agent) buildEnvContext(channelName, deviceID string) string {
 }
 
 func (a *Agent) loadMemories(ctx context.Context, channelName, deviceID string) string {
+	if personalMemoryDisabled(ctx) {
+		return ""
+	}
 	if a.memory == nil || channelName == "" || deviceID == "" {
 		return ""
 	}
@@ -2504,7 +2553,7 @@ func (a *Agent) generateTools(ctx context.Context) []tool.BaseTool {
 	return einoTools
 }
 
-func (a *Agent) toolsForChat(_ context.Context, memoryID string, deviceID string, channelName string) []tool.BaseTool {
+func (a *Agent) toolsForChat(ctx context.Context, memoryID string, deviceID string, channelName string) []tool.BaseTool {
 	// A2A channel: strictly limited to websearch + webfetch + CYEAM MCP.
 	// No bash, reminders, logs, ask_user_question, memory tools, task tool,
 	// channel_send, or device tools. Keep this path locked down even though
@@ -2535,7 +2584,7 @@ func (a *Agent) toolsForChat(_ context.Context, memoryID string, deviceID string
 			PolicyPath:     a.cfg.BashConfig.PolicyPath,
 		}
 	}
-	if a.memory != nil && channelName != "" && deviceID != "" {
+	if !personalMemoryDisabled(ctx) && a.memory != nil && channelName != "" && deviceID != "" {
 		filter |= agentbuiltin.ToolMemorySave | agentbuiltin.ToolMemoryForget | agentbuiltin.ToolMemoryList
 		opts.MemoryBackends = a.memory.MemoryBackends(channelName, deviceID)
 	}

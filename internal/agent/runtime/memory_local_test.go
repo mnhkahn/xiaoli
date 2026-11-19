@@ -66,3 +66,27 @@ func TestLocalMemoryBackendsUseMemoryMD(t *testing.T) {
 		t.Fatalf("global memory = %#v, want language", data)
 	}
 }
+
+func TestAndroidPersonalMemoryCannotReadOrWriteSharedChannels(t *testing.T) {
+	ctx := context.Background()
+	memory := NewLocalMemory(Config{LocalDataDir: t.TempDir(), LocalMemoryFile: "Memory.md"})
+	legacy := memory.MemoryBackends("lark", "user-one")
+	if err := legacy.Global.Save(ctx, "shared-secret", "legacy-value"); err != nil {
+		t.Fatal(err)
+	}
+	phone := memory.MemoryBackends("android", "phone-one")
+	if phone.Global != nil || phone.Channel == nil {
+		t.Fatal("phone has shared memory access")
+	}
+	if err := phone.Channel.Save(ctx, "personal", "phone-value"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := memory.MemoryBackends("android", "phone-two").Channel.List(ctx)
+	if err != nil || len(other) != 0 {
+		t.Fatal("phone memory leaked", err)
+	}
+	shared, err := legacy.Global.List(ctx)
+	if err != nil || shared["shared-secret"] != "legacy-value" || shared["personal"] != "" {
+		t.Fatal("legacy shared memory changed", err)
+	}
+}

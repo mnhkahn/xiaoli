@@ -56,6 +56,8 @@ var hopByHopHeaders = map[string]struct{}{
 }
 
 type AdminServer struct {
+	mobile *mobileAPI
+
 	cfg               Config
 	signer            *signer
 	bridge            *BridgeClient
@@ -220,6 +222,7 @@ func NewServer(cfg Config) *AdminServer {
 	}
 	s.oidcFetcher = s.fetchOIDCConfig
 	s.setupA2A(agent)
+	s.mobile = newMobileAPI(s, eventBus)
 	return s
 }
 
@@ -262,6 +265,12 @@ func (s *AdminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Expires", "0")
 	}
 	switch {
+	case strings.HasPrefix(r.URL.Path, "/mobile/v1/"):
+		if s.mobile == nil {
+			http.Error(w, "mobile unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		s.mobile.ServeHTTP(w, r)
 	case r.URL.Path == "/.well-known/agent-card.json":
 		if s.a2aCardHandler != nil {
 			s.a2aCardHandler.ServeHTTP(w, r)

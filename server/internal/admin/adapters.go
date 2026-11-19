@@ -1595,6 +1595,9 @@ type studyDecision struct {
 }
 
 func (s *AdminServer) StartBackground(ctx context.Context) {
+	if s.mobile != nil {
+		s.mobile.startTasks(ctx)
+	}
 	if s.cfg.LarkEnabled() {
 		go s.startLarkWSClient(ctx)
 	} else {

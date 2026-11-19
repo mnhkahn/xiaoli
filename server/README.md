@@ -227,3 +227,20 @@ Key 由 MCP 客户端在请求时静默注入 URL query 参数，不进入日志
 ```bash
 fly secrets set AMAP_API_KEY=你的高德APIKey
 ```
+
+
+## Android 手机智能体
+
+新增 `/mobile/v1/` 作为独立 Android 智能体通道，使用现有 `/xiaozhi/pair` 配对凭证；不改变微信、飞书与精简设备语音入口。手机会话、消息去重和图片保存到 `DataDir/mobile`。模型流式正文与可选 reasoning 分开发送，问题和权限卡片通过服务端验证后继续执行。手机不能访问其他设备或其他通道的会话。
+
+端点：`capabilities`、`sessions`、`sessions/:id`、`sessions/:id/messages`（图文 multipart）、`sessions/:id/reply`、`sessions/:id/cancel`、`sessions/:id/events`（SSE）、`media/:id`、`transcribe`（Ogg Opus）。所有端点都需要 `Device-Id` 和 Bearer 设备 token；不要把管理员 Cookie 或服务端签名密钥交给客户端。
+
+SSE 首次连接或重连先发权威 `snapshot`，再发 `delta` / `progress`；网络断开不会重新执行用户请求。同一会话串行执行，request_id 持久化去重，服务重启不重放在途操作。录音复用服务端 ASR，图片复用 Vision 与最近图片工具；生成的本地图片复制成会话私有媒体，支持历史查看。模型上下文保留时长仍遵循既有存储配置。
+
+回归：`go test ./...`（server 目录）、`go test ./internal/agent/... ./internal/event/...`（仓库根目录）、`go test -race ./internal/admin -run 'Test(Mobile|Lark|Wechat)'`（server）。
+
+手机可通过 `PATCH /mobile/v1/sessions/:id` 提交 `{ "model": "模型配置 ID" }`，仅影响当前会话；空字符串恢复全局默认。指定模型时，图片直接以多模态内容发送至该模型，绕过通用 Vision 摘要，不改变微信/飞书的模型。线上若存在 `/data/settings.json`，它优先于镜像配置；增加模型时应合并对应 option，不覆盖已有配置。
+
+若完整镜像构建被上游 Skill 分发故障阻塞，可用 `server/Dockerfile.mobile` 从固定摘要的已验证运行镜像构建功能更新，保留既有 CLI、Skill 和动态库，只替换 Go 程序与镜像配置。待上游恢复后使用常规 Dockerfile 更新运行依赖。
+
+`GET /mobile/v1/models` 将 `/ai/models` 同源的 cyeam 免费目录与本服务已配置模型求交集，只返回公开模型信息，过滤未配置凭证的平台及非聊天专用模型。使用 5 分钟缓存和目录的离线回退；手机可搜索、刷新和按会话选择，不修改其他通道默认模型。

@@ -100,6 +100,10 @@ func (r *DeviceRegistry) Claim(code, deviceID, name, kind string) (pairedDevice,
 		delete(r.pairings, code)
 		return pairedDevice{}, "", errors.New("pairing code is invalid or expired")
 	}
+	existing, existed := r.devices[deviceID]
+	if existed && existing.Owner != "" && existing.Owner != pairing.Owner {
+		return pairedDevice{}, "", errors.New("device belongs to another account; clear app data and pair as a new device")
+	}
 	delete(r.pairings, code)
 	token, err := randomDeviceSecret(32)
 	if err != nil {
@@ -114,6 +118,12 @@ func (r *DeviceRegistry) Claim(code, deviceID, name, kind string) (pairedDevice,
 	device.TokenHash, device.Enabled, device.UpdatedAt = hashDeviceToken(token), true, now
 	r.devices[deviceID] = device
 	if err := r.saveLocked(); err != nil {
+		if existed {
+			r.devices[deviceID] = existing
+		} else {
+			delete(r.devices, deviceID)
+		}
+		r.pairings[code] = pairing
 		return pairedDevice{}, "", err
 	}
 	return device, token, nil
@@ -173,7 +183,26 @@ func (r *DeviceRegistry) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(r.path, body, 0o600)
+	file, err := os.CreateTemp(filepath.Dir(r.path), ".devices-*")
+	if err != nil {
+		return err
+	}
+	name := file.Name()
+	defer os.Remove(name)
+	if err = file.Chmod(0600); err == nil {
+		_, err = file.Write(body)
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	closeErr := file.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(name, r.path)
 }
 
 func validPairedDeviceID(value string) bool {

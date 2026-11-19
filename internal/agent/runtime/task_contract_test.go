@@ -84,3 +84,39 @@ func TestTaskContractInstructionIsInternalAndUserTextStaysSeparate(t *testing.T)
 		t.Fatalf("instruction must not contain user request: %q", instruction)
 	}
 }
+
+func TestImageContractAcceptsReadOnlyInputWithoutExternalOperations(t *testing.T) {
+	raw := `{"goal":"核对图片","requirements":[],"verification":"核对上传图片","risk":"read_only"}`
+	for _, input := range []string{raw, "```json\n" + raw + "\n```"} {
+		c, err := normalizeImageTaskContract(input, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := TaskContractState{Contract: c}
+		if len(state.missing()) != 0 {
+			t.Fatal("pure image analysis incorrectly requires external tools")
+		}
+	}
+	if _, err := normalizeImageTaskContract(raw, false); err == nil {
+		t.Fatal("legacy validation changed")
+	}
+	if _, err := normalizeImageTaskContract(`{"goal":"操作","requirements":[],"verification":"操作","risk":"write"}`, true); err == nil {
+		t.Fatal("write evidence requirement weakened")
+	}
+}
+
+func TestImageInputOnlyContractKeepsExternalTasksAndLegacyTools(t *testing.T) {
+	c := TaskContract{Source: "planner", Risk: "read_only", Requirements: []CapabilityRequirement{{Capability: "input.analysis", Required: false}}}
+	if !imageInputOnlyContract(true, c) || imageInputOnlyContract(false, c) {
+		t.Fatal("input-only image decision incorrect")
+	}
+	c.Requirements[0].Required = true
+	if imageInputOnlyContract(true, c) {
+		t.Fatal("external tools disabled")
+	}
+	c.Requirements[0].Required = false
+	c.Risk = "write"
+	if imageInputOnlyContract(true, c) {
+		t.Fatal("write task disabled")
+	}
+}

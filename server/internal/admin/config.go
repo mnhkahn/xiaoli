@@ -28,6 +28,7 @@ const (
 )
 
 type Config struct {
+	GoModelCatalog          modelcatalog.Config
 	Host                    string
 	Port                    int
 	PublicBaseURL           string
@@ -243,6 +244,7 @@ func LoadConfig() Config {
 		GoVoiceLLMModel:         env("XIAOLI_VOICE_LLM_MODEL", ""),
 		GoLLMModels:             goLLMModels,
 		GoLLMModelConfigs:       goLLMModelConfigs,
+		GoModelCatalog:          settings.ModelCatalog.catalogConfig(),
 		GoLLMPrompt:             goLLMPrompt,
 		GoLLMTimeout:            time.Duration(envInt("XIAOLI_GO_LLM_TIMEOUT_SECONDS", defaultGoLLMTimeoutSeconds)) * time.Second,
 		GoVLLMURL:               strings.TrimSpace(vision.BaseURL),

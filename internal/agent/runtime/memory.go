@@ -187,6 +187,15 @@ func (m *Memory) MemoryBackends(channelName, deviceID string) *agentbuiltin.Memo
 	if m == nil {
 		return nil
 	}
+	if channelName == "android" {
+		if m.client != nil {
+			return &agentbuiltin.MemoryBackends{Channel: agentbuiltin.NewMemoryBackend(m.client, m.prefix, channelName, deviceID)}
+		}
+		if m.localDataDir != "" {
+			return &agentbuiltin.MemoryBackends{Channel: agentbuiltin.NewFileMemoryBackend(filepath.Join(m.localDataDir, "state", "memories", safeFileID(channelName+"-"+deviceID)+".md"))}
+		}
+		return nil
+	}
 	if m.client != nil {
 		return &agentbuiltin.MemoryBackends{
 			Global:  agentbuiltin.NewMemoryBackendScoped(m.client, m.prefix, channelName, deviceID, "global"),

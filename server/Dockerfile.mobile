@@ -1,0 +1,25 @@
+# Feature deployments preserve the last verified runtime/tool/skill environment.
+# Refresh runtime dependencies explicitly with server/Dockerfile when upstream
+# skill distributions are complete. Override this digest to adopt a new runtime.
+ARG XIAOLI_RUNTIME_IMAGE=registry.fly.io/xiaoli-server@sha256:1c348827a5548668f04a2aed372b6a0636dc46646e30145a458765ff5e37de75
+FROM golang:1.25-bookworm AS go-build
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libopus-dev libopusfile-dev pkg-config && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY internal/ internal/
+COPY server/go.mod server/go.sum ./server/
+WORKDIR /src/server
+RUN GOWORK=off go mod download
+COPY server/cmd/ cmd/
+COPY server/internal/ internal/
+ENV CGO_ENABLED=1
+RUN GOWORK=off go build -o /out/xiaoli-admin ./cmd/xiaoli-admin
+FROM ${XIAOLI_RUNTIME_IMAGE}
+# The pinned runtime includes /usr/bin/pdftotext; verify it in release smoke tests.
+COPY --from=go-build /out/xiaoli-admin /usr/local/bin/xiaoli-admin
+COPY server/AGENT.md /opt/xiaoli/AGENT.md
+COPY server/settings.json /opt/xiaoli/settings.json
+COPY server/agents/ /opt/xiaoli/agents/
+WORKDIR /data
+EXPOSE 8080
+CMD ["/usr/local/bin/xiaoli-admin"]

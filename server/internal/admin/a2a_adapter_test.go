@@ -662,13 +662,13 @@ func TestA2APromptProfilesDefineEncouragementAndArchitect(t *testing.T) {
 		t.Fatal("encouragement profile missing")
 	}
 	if !encouragement.AllowTools {
-		t.Fatal("encouragement profile should allow holiday skill")
+		t.Fatal("encouragement profile should allow optional weather and calendar tools")
 	}
 	if encouragement.MaxSteps != 0 {
 		t.Fatalf("encouragement MaxSteps = %d, want 0 to use runtime default", encouragement.MaxSteps)
 	}
-	if !strings.Contains(encouragement.SystemPrompt, "holiday") || !strings.Contains(encouragement.SystemPrompt, "只接收 date") {
-		t.Fatalf("encouragement prompt = %q, want date-only input and holiday skill guidance", encouragement.SystemPrompt)
+	if !strings.Contains(encouragement.SystemPrompt, "calendar/dates?year=") || !strings.Contains(encouragement.SystemPrompt, "不再查询 holiday") || !strings.Contains(encouragement.SystemPrompt, "不预设读者疲惫") {
+		t.Fatalf("encouragement prompt = %q, want shared calendar input and sunny tone guidance", encouragement.SystemPrompt)
 	}
 	if !strings.Contains(encouragement.SystemPrompt, "maps_weather") || !strings.Contains(encouragement.SystemPrompt, "北京") {
 		t.Fatalf("encouragement prompt = %q, want maps_weather guidance for Beijing", encouragement.SystemPrompt)

@@ -1,6 +1,12 @@
 name: Fly Deploy
 
 on:
+  workflow_dispatch:
+    inputs:
+      refresh_runtime:
+        description: "完整更新 CLI 和 Skills 运行环境（上游资源须可用）"
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -9,9 +15,21 @@ on:
       - "go.mod"
       - "go.sum"
       - ".dockerignore"
+      - ".github/workflows/fly-deploy.yml"
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.25.5'}
+      - run: sudo apt-get update && sudo apt-get install -y libopus-dev libopusfile-dev pkg-config poppler-utils
+      - run: go test -p 1 ./internal/agent/... ./internal/event/...
+      - run: go test -p 1 ./...
+        working-directory: server
   deploy:
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,6 +37,7 @@ jobs:
       - run: |
           echo "Action: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
       - id: cyeam
+        if: inputs.refresh_runtime == true
         name: Resolve cyeam release tag
         shell: bash
         run: |
@@ -28,7 +47,14 @@ jobs:
             | tail -n 1)"
           test -n "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - run: |
+      - name: Deploy verified runtime overlay
+        if: inputs.refresh_runtime != true
+        run: flyctl deploy . -c server/fly.toml --dockerfile server/Dockerfile.mobile --remote-only
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      - name: Refresh complete runtime
+        if: inputs.refresh_runtime == true
+        run: |
           flyctl deploy . -c server/fly.toml --dockerfile server/Dockerfile --remote-only \
             --build-arg "CYEAM_VERSION=${{ steps.cyeam.outputs.version }}" \
             --build-arg "XIAOLI_SKILLS_CACHE_BUST=${{ github.sha }}"
