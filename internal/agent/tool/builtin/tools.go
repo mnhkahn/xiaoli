@@ -23,9 +23,11 @@ const (
 	ToolFileWrite
 	ToolCodeFiles
 	ToolCommit
+	ToolHomeAssistant
 )
 
 type ToolOptions struct {
+	HomeAssistant  HomeAssistantConfig
 	MemoryBackends *MemoryBackends
 	WebSearchKey   string
 	ShellConfig    *ShellConfig

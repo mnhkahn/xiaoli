@@ -15,7 +15,7 @@ import (
 
 var errVisionImageTooLarge = errors.New("image too large")
 
-// The camera remains first regardless of multipart ordering; screen content has its own label.
+// Accept a single device camera image.
 func (s *AdminServer) visionExplainImages(contentType string, body []byte) ([]agentmedia.VisionImage, error) {
 	mediaType, params, err := mime.ParseMediaType(contentType)
 	if err != nil {
@@ -32,7 +32,7 @@ func (s *AdminServer) visionExplainImages(contentType string, body []byte) ([]ag
 		return []agentmedia.VisionImage{{Label: "相机照片", ContentType: image.ContentType, Body: image.Body}}, nil
 	}
 	reader := multipart.NewReader(bytes.NewReader(body), params["boundary"])
-	var photo, screenshot *agentmedia.VisionImage
+	var photo *agentmedia.VisionImage
 	for {
 		part, err := reader.NextPart()
 		if errors.Is(err, io.EOF) {
@@ -48,8 +48,7 @@ func (s *AdminServer) visionExplainImages(contentType string, body []byte) ([]ag
 		case "image", "photo", "picture", "file":
 			target = &photo
 		case "screenshot":
-			target = &screenshot
-			label = "平板当前屏幕截图"
+			return nil, errors.New("screen capture uploads are not supported")
 		default:
 			continue
 		}
@@ -72,14 +71,11 @@ func (s *AdminServer) visionExplainImages(contentType string, body []byte) ([]ag
 		return nil, errors.New("missing image")
 	}
 	images := []agentmedia.VisionImage{*photo}
-	if screenshot != nil {
-		images = append(images, *screenshot)
-	}
 	return images, nil
 }
 
-// Keep upload metadata on the server; tablets can continue returning text-only MCP results.
-func (s *AdminServer) storeVisionCapture(deviceID, question, screenshotError string, images []agentmedia.VisionImage) {
+// Keep camera metadata for device previews.
+func (s *AdminServer) storeVisionCapture(deviceID, question string, images []agentmedia.VisionImage) {
 	captureID := randomToken(16)
 	// Camera last preserves existing latest-camera consumers.
 	for i := len(images) - 1; i >= 0; i-- {
@@ -90,21 +86,20 @@ func (s *AdminServer) storeVisionCapture(deviceID, question, screenshotError str
 		record.CaptureID = captureID
 		record.Label = image.Label
 		record.Question = question
-		record.ScreenshotError = screenshotError
 		s.images[id] = record
 		s.imagesMu.Unlock()
 	}
 }
 
-func (s *AdminServer) visionCapturePreview(deviceID string, since time.Time) ([]map[string]string, string, string) {
+func (s *AdminServer) visionCapturePreview(deviceID string, since time.Time) ([]map[string]string, string) {
 	records := s.visionCaptureRecords(deviceID, since)
 	details := make([]map[string]string, 0, len(records))
-	question, screenshotError := "", ""
+	question := ""
 	for _, record := range records {
-		question, screenshotError = record.Question, record.ScreenshotError
+		question = record.Question
 		details = append(details, map[string]string{"url": "/admin/api/images/" + record.ID, "label": record.Label})
 	}
-	return details, question, screenshotError
+	return details, question
 }
 
 // Read one capture as a batch so previews and notifications never mix different requests.

@@ -38,7 +38,7 @@ fly secrets set SILICONFLOW_API_KEY=your_siliconflow_key
 fly secrets set SERVER_AUTH_KEY=$(openssl rand -hex 32)
 fly secrets set ADMIN_SESSION_SECRET=$(openssl rand -hex 32)
 fly secrets set LOGTO_APP_SECRET=your_logto_app_secret
-fly secrets set STUDY_MONITOR_ENABLED=true LARK_BOT_WEBHOOK_URL=your_lark_webhook LARK_APP_ID=your_lark_app_id LARK_APP_TOKEN=your_lark_app_token
+fly secrets set LARK_BOT_WEBHOOK_URL=your_lark_webhook LARK_APP_ID=your_lark_app_id LARK_APP_TOKEN=your_lark_app_token
 ```
 
 Server authentication is enabled by default. OTA is left reachable so legacy
@@ -61,7 +61,7 @@ https://xiaoli-server.fly.dev/admin
 
 Rotate the Logto app secret if it is ever exposed.
 
-## Android 平板扫码配对
+## Android 手机扫码配对
 
 已登录 Logto 的管理员可创建一次性配对码：
 
@@ -70,7 +70,7 @@ curl -X POST --cookie "xiaoli_admin_session=..." \
   https://xiaoli-server.fly.dev/admin/api/device-pairings
 ```
 
-响应中的 `qr_payload`（`pair_url` 与 5 分钟有效的 `code`）直接编码为二维码；管理台的“添加设备”按钮会显示本地生成的 `qr_image`。Android 应用扫描后向 `pair_url` 提交 `code`、`device_id`、`device_name` 和 `device_kind=android`；服务端返回专属 WebSocket URL 和设备 token。
+响应中的 `qr_payload`（`pair_url` 与 5 分钟有效的 `code`）直接编码为二维码；管理台的“添加设备”按钮会显示本地生成的 `qr_image`。Android 应用扫描后向 `pair_url` 提交 `code`、`device_id`、`device_name` 和 `device_kind=android`；服务端返回手机 HTTP API 的配对 token。为兼容现有客户端，token 仍放在 `websocket.token` 字段中，但不再返回 WebSocket URL，也不授权设备 WebSocket 或旧相机接口。
 
 Android 设备凭证以 token 哈希持久化到 `/data/paired_devices.json`，并关联到创建配对码的 Logto `sub`。它们不需要加入 `ALLOWED_DEVICE_IDS`，且不会使用 ESP32 的全局 `SERVER_AUTH_KEY`。现有 ESP32 保持原有静态白名单和全局 token 流程不变。
 
@@ -92,7 +92,7 @@ curl https://xiaoli-server.fly.dev/health
 curl https://xiaoli-server.fly.dev/xiaozhi/ota/
 ```
 
-管理台的设备与通道列表同时包含当前账号已配对的 Android 手机和既有 WebSocket 设备。手机不需要建立旧 WebSocket 连接；名称、在线/离线和本次服务运行期间的最近活动时间来自已认证的 HTTP/SSE 请求。断开后仍保留配对记录，服务重启后在线状态重新确认。手机不显示远程 MCP/视频控制能力，同一台旧协议平板不会重复列出。
+管理台的设备与通道列表同时包含当前账号已配对的 Android 手机和既有 WebSocket 设备。手机不需要建立旧 WebSocket 连接；名称、在线/离线和本次服务运行期间的最近活动时间来自已认证的 HTTP/SSE 请求。断开后仍保留配对记录，服务重启后在线状态重新确认。手机不显示远程 MCP/视频控制能力。
 
 ## Local TUI
 
@@ -193,12 +193,6 @@ Cron 任务配置在 `settings.json` 的 `"cron"` 字段，不再是环境变量
 
 ```json
 "cron": {
-  "study_monitor": {
-    "enabled": false,
-    "trigger": { "every": "5m", "timezone": "Asia/Shanghai", "start_hour": 17, "end_hour": 21, "end_minute": 30 },
-    "agent": { "name": "dispatch_agent", "mode": "react", "max_steps": 6, "timeout": "150s" },
-    "metadata": { "camera_tool": "self.camera.take_photo", "reminder_text": "请坐直，认真学习。", "tool_timeout": "120s" }
-  },
   "morning_greeting": {
     "enabled": true,
     "trigger": { "at_hour": 8, "at_minute": 0, "timezone": "Asia/Shanghai" },
@@ -246,3 +240,36 @@ SSE 首次连接或重连先发权威 `snapshot`，再发 `delta` / `progress`�
 若完整镜像构建被上游 Skill 分发故障阻塞，可用 `server/Dockerfile.mobile` 从固定摘要的已验证运行镜像构建功能更新，保留既有 CLI、Skill 和动态库，只替换 Go 程序与镜像配置。待上游恢复后使用常规 Dockerfile 更新运行依赖。
 
 `GET /mobile/v1/models` 将 `/ai/models` 同源的 cyeam 免费目录与本服务已配置模型求交集，只返回公开模型信息，过滤未配置凭证的平台及非聊天专用模型。使用 5 分钟缓存和目录的离线回退；手机可搜索、刷新和按会话选择，不修改其他通道默认模型。
+
+## Home Assistant 设备控制
+
+设置 `XIAOLI_HA_URL` 和 `XIAOLI_HA_TOKEN`，重启服务后，普通聊天 Agent 会自动获得三个内置工具，Android 客户端沿用现有工具调用协议，无需更新 APK。TUI 也支持这两个环境变量，或从本机 `secrets.json` 读取同名配置。两项配置缺少任一项时不注册工具。
+
+- `ha_devices({"query":"客厅"})`：按名称、房间、类型或 ID 筛选物理设备，返回品牌、型号、实体类型、状态及属性；没有物理设备的实体单独列出，实体的房间优先于设备房间。
+- `ha_commands({"entity_id":"light.living_room"})`：返回该实体可用的 `domain.service` 和参数 schema。也可以只传 `device_id` 查询设备下所有实体。根据 HA 服务的 target、supported_features 和属性过滤命令及参数；只读传感器没有控制操作。
+- `ha_control({"entity_id":"light.living_room","command":"light.turn_on","data":{"brightness_pct":40}})`：操作单个实际存在且可用的实体，检查操作、参数、必填字段及简单数值范围，再调用服务并回读状态。实体 ID 必须来自前两个工具，不能按示例猜测。
+
+例如可对 Agent 说“列出客厅的设备”“这台投影仪支持哪些操作”“把客厅灯调到 40%”。名称有歧义时先查清实体，再控制。HA 实体域（如 `light`、`climate`、`sensor`）作为设备类型，一个物理设备可以有多个类型。
+
+你的入口可配置为：
+
+```sh
+export XIAOLI_HA_URL='https://sword-calls-webcams-logos.trycloudflare.com'
+# XIAOLI_HA_TOKEN 使用 HA 用户资料页生成的长期访问令牌，由运行环境注入。
+```
+
+工具只连接服务端配置的地址，通过 `/api/websocket` 认证及读取设备/实体/房间注册表、状态和服务描述，不接受模型提供的 URL 或令牌。`?external_auth=1` 是前端参数，不能代替 API 认证；连接时会移除查询参数。Cloudflare 临时隧道地址变化后需要更新配置并重启。HA 的实体权限仍由令牌所属用户决定。
+
+控制只允许精确实体目标，`data` 不允许包含 `entity_id`、`device_id`、`area_id`、`label_id` 或 `target`。仅公布可匹配的实体服务和字段；无法识别的 target/filter 约束保守地视为不支持，最终参数验证仍由 HA 执行。自定义集成跨域服务需要显式匹配该实体域的 target。公共 A2A、自动文本生成及子 Agent 不暴露家庭控制工具。
+
+返回 `accepted: true` 仅表示 HA 服务调用成功；`observed_state` 是调用后的即时状态，设备可能稍后才更新。`physical_effect_confirmed` 固定为 false，不把逻辑状态当作物理动作的证明。回读失败时保留 accepted 并返回 `state_readback_error`；控制调用断线/超时时结果可能未知，不自动重试。HA 认证令牌不进入工具 schema、参数或输出，错误不转发 HA 的原始消息。
+
+本地协议测试：
+
+```sh
+go test ./internal/agent/tool/builtin -run TestHA -count=1
+go test ./internal/agent/runtime -run TestHomeAssistant -count=1
+(cd server && go test ./internal/admin -run TestHomeAssistant -count=1)
+```
+
+真实 HA 联调可显式启用：设置运行环境中的 `XIAOLI_HA_URL`、`XIAOLI_HA_TOKEN` 后，在仓库根目录运行 `XIAOLI_HA_LIVE_TEST=1 go test ./internal/agent/tool/builtin -run '^TestHALiveReadOnly$' -v -count=1`。这会读取实际设备和命令，不执行控制。另可运行 `XIAOLI_HA_LIVE_CONTROL=1 go test ./internal/agent/tool/builtin -run '^TestHALiveHelperControl$' -v -count=1`，使用新建的临时 `input_boolean` 验证开/关与状态回读，并自动删除及核实清理；需要 HA 管理员令牌。两个测试默认跳过，不读取本机令牌文件，也不输出凭证。

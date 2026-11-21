@@ -28,6 +28,7 @@ const (
 )
 
 type Config struct {
+	HomeAssistant           agentbuiltin.HomeAssistantConfig
 	GoModelCatalog          modelcatalog.Config
 	Host                    string
 	Port                    int
@@ -260,6 +261,7 @@ func LoadConfig() Config {
 		MCPConfigPath:           settingsPath,
 		ExternalMCPEndpoints:    settings.mcpEndpoints(),
 		BuiltinWebFetchEnabled:  settings.webFetchEnabled(),
+		HomeAssistant:           agentbuiltin.HomeAssistantConfig{URL: env("XIAOLI_HA_URL", ""), Token: env("XIAOLI_HA_TOKEN", "")},
 		SkillRoots:              csv(env("XIAOLI_SKILL_ROOTS", "/opt/xiaoli/skills")),
 		EnabledSkills:           csv(env("XIAOLI_ENABLED_SKILLS", "*")),
 		SkillMaxBytes:           int64(envInt("XIAOLI_SKILL_MAX_BYTES", int(agentskill.DefaultMaxBytes))),
@@ -537,6 +539,10 @@ func parseWorkflows(raw map[string]settingsWorkflowDef) []agentworkflow.Definiti
 	seen := map[string]bool{}
 	for id, wf := range raw {
 		id = strings.TrimSpace(id)
+		// Ignore retired jobs in existing persistent settings files.
+		if id == "study_monitor" {
+			continue
+		}
 		if id == "" {
 			logger.Infof("[workflows] skip entry with empty key")
 			continue

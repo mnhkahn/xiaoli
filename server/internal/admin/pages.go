@@ -104,7 +104,7 @@ func dashboardHTML(user map[string]any) string {
       </div>
       <div id="videoTab" class="tab-panel" hidden>
         <label for="snapshotQuestion">拍照检查问题</label>
-        <textarea id="snapshotQuestion" style="min-height:72px;font-family:inherit">请结合相机照片和平板当前屏幕，描述孩子正在做什么、是否在学习；未提供截图时请明确说明。</textarea>
+        <textarea id="snapshotQuestion" style="min-height:72px;font-family:inherit">请描述相机照片中的内容。</textarea>
         <div class="video-controls">
           <button id="snapshot">拍照</button>
           <select id="streamResolution" aria-label="视频清晰度">
@@ -225,11 +225,6 @@ func dashboardHTML(user map[string]any) string {
         const p = document.createElement("p");
         p.style.whiteSpace = "pre-wrap";
         p.textContent = "分析结果：" + preview.text;
-        container.appendChild(p);
-      }
-      if (preview.screenshot_error) {
-        const p = document.createElement("p");
-        p.textContent = "屏幕截图未提交：" + preview.screenshot_error;
         container.appendChild(p);
       }
     }

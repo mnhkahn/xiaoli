@@ -67,6 +67,9 @@ func NewTools(webFetchEnabled bool) []tool.BaseTool {
 
 func NewFilteredTools(filters ToolFilter, opts ToolOptions) []tool.BaseTool {
 	var tools []tool.BaseTool
+	if filters&ToolHomeAssistant != 0 {
+		tools = append(tools, NewHomeAssistantTools(opts.HomeAssistant)...)
+	}
 	if filters&ToolWebFetch != 0 {
 		tools = append(tools, NewWebFetchTool(Config{}))
 	}

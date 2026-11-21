@@ -391,3 +391,21 @@ func TestLoadPromptUsesSharedThenXiaoliFilesThenExtra(t *testing.T) {
 		t.Fatalf("prompt = %q, want %q", got, want)
 	}
 }
+
+func TestRuntimeConfigHomeAssistantSecrets(t *testing.T) {
+	t.Setenv("XIAOLI_HA_URL", "")
+	t.Setenv("XIAOLI_HA_TOKEN", "")
+	cfg := Config{Models: ModelConfig{Default: "test", Options: map[string]ModelEndpoint{"test": {Model: "test"}}}, secrets: map[string]string{"XIAOLI_HA_URL": "https://ha.example.com", "XIAOLI_HA_TOKEN": "file-token"}}
+	rt, err := cfg.RuntimeConfig("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt.HomeAssistant.URL != "https://ha.example.com" || rt.HomeAssistant.Token != "file-token" {
+		t.Fatal("HA secret file not resolved")
+	}
+	t.Setenv("XIAOLI_HA_TOKEN", "env-token")
+	rt, err = cfg.RuntimeConfig("")
+	if err != nil || rt.HomeAssistant.Token != "env-token" {
+		t.Fatal("HA environment override not resolved")
+	}
+}

@@ -77,9 +77,6 @@ type AdminServer struct {
 	imagesByDev       map[string][]string
 	larkMu            sync.Mutex
 	larkEvents        map[string]time.Time
-	larkToken         string
-	larkTokenExp      time.Time
-	larkTokenMu       sync.Mutex
 	reminderOnce      sync.Once
 	reminderSt        *agentworkflow.ReminderStore
 	pendingReminderSt *agentworkflow.PendingReminderStore
@@ -92,15 +89,14 @@ type AdminServer struct {
 }
 
 type imageRecord struct {
-	CaptureID       string
-	Label           string
-	Question        string
-	ScreenshotError string
-	ID              string
-	DeviceID        string
-	ContentType     string
-	Body            []byte
-	CreatedAt       time.Time
+	CaptureID   string
+	Label       string
+	Question    string
+	ID          string
+	DeviceID    string
+	ContentType string
+	Body        []byte
+	CreatedAt   time.Time
 }
 
 type androidPairRequest struct {
@@ -984,7 +980,7 @@ func (s *AdminServer) handleSnapshot(w http.ResponseWriter, r *http.Request, use
 	}
 	question := strings.TrimSpace(request.Question)
 	if question == "" {
-		question = "请结合相机照片和平板当前屏幕，描述孩子正在做什么、是否在学习；未提供截图时请明确说明。"
+		question = "请描述相机照片中的内容。"
 	}
 	started := s.cfg.now()
 	result, err := s.deviceController().Call(r.Context(), BridgeCallRequest{
@@ -1627,13 +1623,13 @@ func (s *AdminServer) publishFrame(deviceID string, contentType string, encodedB
 
 func (s *AdminServer) buildResultPreviewForCall(deviceID string, toolName string, value any, since time.Time) map[string]any {
 	if toolName == "self.camera.take_photo" {
-		details, question, screenshotError := s.visionCapturePreview(deviceID, since)
+		details, question := s.visionCapturePreview(deviceID, since)
 		urls := make([]string, 0, len(details))
 		for _, image := range details {
 			urls = append(urls, image["url"])
 		}
 		preview := buildResultPreview(value, urls)
-		return map[string]any{"images": preview.Images, "image_details": details, "text": strings.Join(preview.Texts, "\n\n"), "question": question, "screenshot_error": screenshotError}
+		return map[string]any{"images": preview.Images, "image_details": details, "text": strings.Join(preview.Texts, "\n\n"), "question": question}
 	}
 	var extra []string
 	if strings.Contains(toolName, "camera") || strings.Contains(toolName, "photo") || strings.Contains(toolName, "拍照") {

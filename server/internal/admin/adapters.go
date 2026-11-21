@@ -8,11 +8,9 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
-	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -93,6 +91,7 @@ func newEinoAgent(cfg Config, reminderStore *agentworkflow.ReminderStore, eventB
 		LocalHistoryMaxMessages: cfg.LocalHistoryMaxMessages,
 		ExternalMCPEndpoints:    cfg.ExternalMCPEndpoints,
 		BuiltinWebFetchEnabled:  cfg.BuiltinWebFetchEnabled,
+		HomeAssistant:           cfg.HomeAssistant,
 		SkillRoots:              cfg.SkillRoots,
 		EnabledSkills:           cfg.EnabledSkills,
 		SkillMaxBytes:           cfg.SkillMaxBytes,
@@ -169,7 +168,8 @@ func NewDeviceHub(cfg Config, registry *DeviceRegistry, stream *streamHub, audio
 			if registry == nil {
 				return false, false
 			}
-			return registry.Authorize(deviceID, authorization)
+			// Paired Android clients use the mobile HTTP API, never the device socket.
+			return registry.IsKnown(deviceID), false
 		},
 	}, agentesp32.Dependencies{
 		Stream:                    streamPublisher{stream: stream},
@@ -1563,37 +1563,6 @@ func WechatLoginCLI(ctx context.Context) error {
 	})
 }
 
-const studyMonitorPrompt = `请分别分析带标签的两类图片，然后检查是否存在需要立即提醒的明确问题，以减少对正常学习的打扰为原则：
-- “相机照片”展示现实中的人和环境：必须单独观察该图，仅依据该图判断坐姿，不得用屏幕截图替代或忽略相机照片。
-- “平板当前屏幕截图”展示正在使用的应用：单独描述可见页面，结合相机照片判断是否存在明确的无关学习行为。不能把屏幕中没有人解释成相机照片中没有人，也不能仅凭应用名称判断是否在学习。
-- camera 和 screen 必须分别描述对应图片；缺少截图时明确写“未提供屏幕截图”，看不清或无法判断时明确说明，不能据此宣称状态正常。
-1. 正常低头读书、写字、头部略低或轻微倾斜，不需要提醒。
-2. 只有清楚看到趴桌、明显歪斜、眼睛贴近书本等问题，才提醒坐姿。桌面、书本或身体没拍全，无法判断距离时不要猜测。
-3. 单张照片不能判断内在专注程度。不能凭低头、表情、视线或瞬间动作推断走神、不认真。只有明确看到玩玩具、玩游戏、看无关视频等行为，才提醒学习状态。
-4. 仅有“可能”“疑似”“略微”等推测、看不清、证据不足或没有明确问题时，need_reminder 必须为 false，reminder_text 为空。若只有一项问题明确，忽略其他不确定项，只提醒明确的问题。
-5. posture 和 focus 只描述画面中可见的事实；提醒只针对有明确证据的问题，不能因为坐姿问题附带要求“专心学习”。
-6. 例如：孩子握笔低头看桌面，头部略低，没有明显无关行为，应返回 need_reminder=false。
-
-只返回 JSON：
-{"need_reminder": true/false, "camera": "相机照片的观察", "screen": "屏幕截图的观察或未提供屏幕截图", "posture": "仅依据相机照片", "focus": "结合两张图且仅描述可见事实", "summary": "...", "reminder_text": "..."}
-`
-
-// Only concrete, visible problems qualify. Low head position and inferred
-// attention are deliberately excluded.
-var studyPostureProblems = []string{"趴桌", "趴在桌", "明显歪斜", "严重歪斜", "低头过近", "眼睛贴近", "脸贴近", "眼睛离书本过近"}
-var studyFocusProblems = []string{"玩玩具", "玩游戏", "看无关视频", "看无关内容"}
-var studyUncertainOrNegative = []string{
-	"可能", "疑似", "似乎", "也许", "或许", "略", "轻微", "不确定", "无法", "不能判断", "看不清", "证据不足",
-	"没有", "没看到", "未", "不是", "并非", "不明显", "无明显", "不存在", "正常", "无需", "不需要",
-	"不要", "避免", "请", "建议", "如果", "是否",
-}
-
-type studyDecision struct {
-	NeedReminder bool
-	AnalysisText string
-	ReminderText string
-}
-
 func (s *AdminServer) StartBackground(ctx context.Context) {
 	if s.mobile != nil {
 		s.mobile.startTasks(ctx)
@@ -1623,7 +1592,7 @@ func (s *AdminServer) startWorkflowCronScheduler(ctx context.Context) {
 func (s *AdminServer) buildCronJobs() []agentworkflow.CronJob {
 	jobs := []agentworkflow.CronJob{}
 
-	// 1. settings.json 中的固定任务（含 study_monitor / morning_greeting）
+	// 1. settings.json 中的固定任务（如 morning_greeting）
 	for _, def := range s.workflowDefinitions() {
 		if def.Trigger.Kind != agentworkflow.TriggerCron {
 			continue
@@ -1771,8 +1740,6 @@ func pendingWechatReminderText(item agentworkflow.PendingReminder) string {
 func (s *AdminServer) runReminderAction(ctx context.Context, def agentworkflow.Definition, scheduledAt time.Time, action string) error {
 	if action == "" {
 		switch def.ID {
-		case "study_monitor":
-			return s.runStudyMonitorOnce(ctx, def, scheduledAt)
 		case "morning_greeting":
 			return s.runMorningGreetingOnce(ctx, def, scheduledAt)
 		default:
@@ -1784,7 +1751,7 @@ func (s *AdminServer) runReminderAction(ctx context.Context, def agentworkflow.D
 	case "speak":
 		return s.sendReminderByChannel(ctx, def, scheduledAt)
 	case "agent":
-		return s.runStudyMonitorOnce(ctx, def, scheduledAt)
+		return fmt.Errorf("unsupported reminder action: agent")
 	case "notify":
 		return s.runNotifyAction(ctx, def, scheduledAt)
 	default:
@@ -1965,10 +1932,7 @@ func (s *AdminServer) runNotifyAction(ctx context.Context, def agentworkflow.Def
 	if text == "" {
 		return nil
 	}
-	return s.sendLarkStudyMessage(ctx, studyLarkPayloadInput{
-		AnalysisText: text,
-		CheckedAt:    scheduledAt,
-	})
+	return s.sendLarkNotification(ctx, text)
 }
 
 func (s *AdminServer) runMorningGreetingOnce(ctx context.Context, def agentworkflow.Definition, checkedAt time.Time) error {
@@ -2138,330 +2102,11 @@ func pickOnlineDevice(devices []Device, allowlist []string) string {
 	return ""
 }
 
-func (s *AdminServer) runStudyMonitorOnce(ctx context.Context, def agentworkflow.Definition, checkedAt time.Time) error {
-	controller := s.deviceController()
-	devices, err := controller.Devices(ctx)
-	if err != nil {
-		return err
-	}
-	deviceIDs := metadataCSV(def.Metadata, "device_ids", nil)
-	deviceID := pickOnlineDevice(devices, deviceIDs)
-	if deviceID == "" {
-		logger.Infof("study monitor skipped at %s: no eligible device (allowlist=%v, online=%d)", checkedAt.Format(time.RFC3339), deviceIDs, len(devices))
-		return nil
-	}
-	cameraTool := metadataString(def.Metadata, "camera_tool", "self.camera.take_photo")
-	toolTimeout := metadataDuration(def.Metadata, "tool_timeout", 120*time.Second)
-	started := s.cfg.now()
-	result, err := controller.Call(ctx, BridgeCallRequest{
-		DeviceID:  deviceID,
-		Tool:      cameraTool,
-		Arguments: map[string]any{"question": studyMonitorPrompt},
-		Timeout:   int(toolTimeout.Seconds()),
-	})
-	if err != nil {
-		return err
-	}
-	analysisFailed := !result.OK
-	analysisError := strings.TrimSpace(result.Error)
-	if analysisFailed && analysisError == "" {
-		analysisError = "视觉分析未返回结果"
-	}
-	decision := studyDecision{}
-	if !analysisFailed {
-		decision = s.parseStudyDecision(result.Result)
-	}
-	records := s.visionCaptureRecords(deviceID, started)
-	// Other camera tools may still use the legacy single-image upload protocol.
-	if len(records) == 0 && cameraTool != "self.camera.take_photo" {
-		if record := s.recentDeviceImageRecord(deviceID, started); record != nil {
-			record.Label = "相机照片"
-			records = append(records, *record)
-		}
-	}
-	reminderResult := ""
-	if !analysisFailed && decision.NeedReminder {
-		if response, err := controller.Speak(ctx, deviceID, decision.ReminderText); err == nil {
-			encoded, _ := json.Marshal(response)
-			reminderResult = string(encoded)
-		} else {
-			reminderResult = err.Error()
-		}
-	}
-	if analysisFailed && len(records) == 0 {
-		return fmt.Errorf("study monitor camera tool failed: %s", analysisError)
-	}
-	images := s.uploadStudyImages(ctx, records)
-	if cameraTool == "self.camera.take_photo" && len(records) < 2 {
-		reason := "设备未提供屏幕截图"
-		if len(records) > 0 && records[0].ScreenshotError != "" {
-			reason = records[0].ScreenshotError
-		}
-		images = append(images, studyLarkImage{Label: "平板当前屏幕截图", Error: reason})
-	}
-	return s.sendLarkStudyMessage(ctx, studyLarkPayloadInput{
-		DeviceID:       deviceID,
-		AnalysisText:   decision.AnalysisText,
-		AnalysisFailed: analysisFailed,
-		AnalysisError:  analysisError,
-		NeedReminder:   decision.NeedReminder,
-		ReminderText:   decision.ReminderText,
-		Images:         images,
-		CheckedAt:      checkedAt,
-		ReminderResult: reminderResult,
-		ElapsedMS:      result.ElapsedMS,
-	})
-}
-
-func (s *AdminServer) parseStudyDecision(value any) studyDecision {
-	parsed := s.extractStudyDecisionPayload(value)
-	if payload, ok := parsed.(map[string]any); ok {
-		var textParts []string
-		for _, key := range []string{"camera", "screen", "summary", "posture", "focus", "response", "analysis", "message", "text"} {
-			if text := strings.TrimSpace(stringValue(payload[key])); text != "" && text != "<nil>" {
-				if key == "camera" {
-					text = "相机观察：" + text
-				}
-				if key == "screen" {
-					text = "屏幕观察：" + text
-				}
-				if !slices.Contains(textParts, text) {
-					textParts = append(textParts, text)
-				}
-			}
-		}
-		analysisText := strings.Join(textParts, "\n")
-		if analysisText == "" {
-			encoded, _ := json.Marshal(payload)
-			analysisText = string(encoded)
-		}
-		needReminder, ok := payload["need_reminder"].(bool)
-		if !ok {
-			needReminder, ok = payload["needReminder"].(bool)
-		}
-		if !ok {
-			needReminder, ok = payload["remind"].(bool)
-		}
-		if !ok {
-			needReminder = true
-		}
-		// A model's true flag is insufficient without concrete visible evidence.
-		// Prefer observation fields so a summary or suggested reminder cannot
-		// introduce a problem absent from the actual observations.
-		evidence := analysisText
-		var observations []string
-		for _, key := range []string{"posture", "focus"} {
-			if text, ok := payload[key].(string); ok && strings.TrimSpace(text) != "" {
-				observations = append(observations, text)
-			}
-		}
-		if len(observations) > 0 {
-			evidence = strings.Join(observations, "\n")
-		}
-		return confirmedStudyDecision(needReminder, analysisText, evidence)
-	}
-	analysisText := strings.TrimSpace(stringValue(parsed))
-	return confirmedStudyDecision(true, analysisText, analysisText)
-}
-
-func (s *AdminServer) extractStudyDecisionPayload(value any) any {
-	parsed := tryJSONValue(value)
-	if payload, ok := parsed.(map[string]any); ok {
-		for _, key := range []string{"need_reminder", "needReminder", "remind"} {
-			if _, ok := payload[key]; ok {
-				return payload
-			}
-		}
-		for _, key := range []string{"response", "result", "text", "message", "answer"} {
-			if child, ok := payload[key]; ok && child != nil {
-				extracted := s.extractStudyDecisionPayload(child)
-				if _, ok := extracted.(map[string]any); ok {
-					return extracted
-				}
-			}
-		}
-		if content, ok := payload["content"].([]any); ok {
-			for _, item := range content {
-				extracted := s.extractStudyDecisionPayload(item)
-				if _, ok := extracted.(map[string]any); ok {
-					return extracted
-				}
-			}
-		}
-		return payload
-	}
-	if items, ok := parsed.([]any); ok {
-		for _, item := range items {
-			extracted := s.extractStudyDecisionPayload(item)
-			if _, ok := extracted.(map[string]any); ok {
-				return extracted
-			}
-		}
-	}
-	return parsed
-}
-
-func tryJSONValue(value any) any {
-	text, ok := value.(string)
-	if !ok {
-		return value
-	}
-	var parsed any
-	if err := json.Unmarshal([]byte(text), &parsed); err != nil {
-		return value
-	}
-	return parsed
-}
-
-func studyHasEvidence(text string, problems []string) bool {
-	// Scope uncertainty and negation to each clause, so a normal posture does
-	// not hide a separate, clearly observed unrelated activity.
-	clauses := strings.FieldsFunc(text, func(r rune) bool {
-		return strings.ContainsRune("，,。；;！!？?\n", r)
-	})
-	for _, clause := range clauses {
-		uncertain := false
-		for _, marker := range studyUncertainOrNegative {
-			if strings.Contains(clause, marker) {
-				uncertain = true
-				break
-			}
-		}
-		if uncertain {
-			continue
-		}
-		for _, problem := range problems {
-			if strings.Contains(clause, problem) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func confirmedStudyDecision(requested bool, analysis, evidence string) studyDecision {
-	decision := studyDecision{AnalysisText: analysis}
-	if !requested {
-		return decision
-	}
-	posture := studyHasEvidence(evidence, studyPostureProblems)
-	focus := studyHasEvidence(evidence, studyFocusProblems)
-	decision.NeedReminder = posture || focus
-	// Use only the confirmed categories; model text and generic fallbacks may
-	// otherwise add unsupported criticism about attention.
-	switch {
-	case posture && focus:
-		decision.ReminderText = "请调整坐姿，放下与学习无关的东西。"
-	case posture:
-		decision.ReminderText = "请调整一下坐姿。"
-	case focus:
-		decision.ReminderText = "请放下与学习无关的东西，继续学习。"
-	}
-	return decision
-}
-
-type studyLarkImage struct {
-	Label    string
-	ImageKey string
-	Error    string
-}
-
-// Upload each member independently: one upload failure must not hide the other image.
-func (s *AdminServer) uploadStudyImages(ctx context.Context, records []imageRecord) []studyLarkImage {
-	images := make([]studyLarkImage, 0, len(records))
-	for _, record := range records {
-		image := studyLarkImage{Label: record.Label}
-		key, err := s.uploadLarkImage(ctx, record.Body, record.ContentType)
-		image.ImageKey = key
-		if err != nil {
-			image.Error = err.Error()
-		} else if key == "" {
-			image.Error = "飞书图片上传凭据未配置或未返回图片标识"
-		}
-		logger.Infof("[lark] study image label=%s bytes=%d uploaded=%t", record.Label, len(record.Body), key != "")
-		images = append(images, image)
-	}
-	return images
-}
-
-type studyLarkPayloadInput struct {
-	DeviceID       string
-	AnalysisText   string
-	AnalysisFailed bool
-	AnalysisError  string
-	NeedReminder   bool
-	ReminderText   string
-	Images         []studyLarkImage
-	CheckedAt      time.Time
-	ReminderResult string
-	ElapsedMS      int
-}
-
-func studyHasInsufficientEvidence(text string) bool {
-	for _, marker := range []string{"无法判断", "不能判断", "无法完整判断", "无法确定", "看不清", "未显示孩子", "未看到孩子", "未见孩子", "未提供", "证据不足"} {
-		if strings.Contains(text, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *AdminServer) buildLarkPostPayload(input studyLarkPayloadInput) map[string]any {
-	status := "未发现明确问题"
-	if input.AnalysisFailed {
-		status = "分析失败"
-	} else if input.NeedReminder {
-		status = "需要提醒"
-	} else if strings.TrimSpace(input.AnalysisText) == "" || studyHasInsufficientEvidence(input.AnalysisText) {
-		status = "信息不足，无法完整判断"
-	}
-	analysisText := firstText(input.AnalysisText, "无")
-	if input.AnalysisFailed {
-		analysisText = "视觉分析失败：" + firstText(input.AnalysisError, "未知错误")
-	}
-	lines := [][]map[string]string{
-		{{"tag": "text", "text": "设备：" + input.DeviceID}},
-		{{"tag": "text", "text": "结论：" + status}},
-		{{"tag": "text", "text": "解读：" + analysisText}},
-	}
-	if input.NeedReminder {
-		lines = append(lines, []map[string]string{{"tag": "text", "text": "已提醒：" + input.ReminderText}})
-	}
-	if input.ReminderResult != "" {
-		lines = append(lines, []map[string]string{{"tag": "text", "text": "喇叭调用：" + truncate(input.ReminderResult, 120)}})
-	}
-	if input.ElapsedMS > 0 {
-		lines = append(lines, []map[string]string{{"tag": "text", "text": fmt.Sprintf("耗时：%dms", input.ElapsedMS)}})
-	}
-	for _, image := range input.Images {
-		lines = append(lines, []map[string]string{{"tag": "text", "text": image.Label}})
-		if image.ImageKey != "" {
-			lines = append(lines, []map[string]string{{"tag": "img", "image_key": image.ImageKey}})
-		} else {
-			lines = append(lines, []map[string]string{{"tag": "text", "text": "未显示：" + firstText(image.Error, "图片上传失败")}})
-		}
-	}
-	if len(input.Images) == 0 {
-		lines = append(lines, []map[string]string{{"tag": "text", "text": "图片：设备未提供本次图片"}})
-	}
-	return map[string]any{
-		"msg_type": "post",
-		"content": map[string]any{
-			"post": map[string]any{
-				"zh_cn": map[string]any{
-					"title":   "学习状态巡检 " + input.CheckedAt.Format("2006-01-02 15:04"),
-					"content": lines,
-				},
-			},
-		},
-	}
-}
-
-func (s *AdminServer) sendLarkStudyMessage(ctx context.Context, input studyLarkPayloadInput) error {
+func (s *AdminServer) sendLarkNotification(ctx context.Context, text string) error {
 	if s.cfg.LarkWebhookURL == "" {
 		return nil
 	}
-	payload := s.buildLarkPostPayload(input)
+	payload := map[string]any{"msg_type": "text", "content": map[string]string{"text": text}}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -2493,101 +2138,6 @@ func (s *AdminServer) sendLarkStudyMessage(ctx context.Context, input studyLarkP
 		return fmt.Errorf("lark webhook rejected message: code=%d status=%d %s %s", receipt.Code, receipt.StatusCode, receipt.Msg, receipt.StatusMessage)
 	}
 	return nil
-}
-
-func (s *AdminServer) uploadLarkImage(ctx context.Context, body []byte, contentType string) (string, error) {
-	if s.cfg.LarkAppID == "" || s.cfg.LarkAppToken == "" {
-		logger.Infof("[lark] image upload skipped: Lark credentials not configured")
-		return "", nil
-	}
-	logger.Infof("[lark] image upload start: bytes=%d content-type=%s", len(body), contentType)
-	token, err := s.getLarkTenantAccessToken(ctx)
-	if err != nil {
-		logger.Infof("[lark] image upload failed: get tenant access token: %v", err)
-		return "", err
-	}
-	var form bytes.Buffer
-	writer := multipart.NewWriter(&form)
-	_ = writer.WriteField("image_type", "message")
-	part, err := writer.CreateFormFile("image", "study-monitor.jpg")
-	if err != nil {
-		logger.Infof("[lark] image upload failed: create form file: %v", err)
-		return "", err
-	}
-	_, _ = part.Write(body)
-	_ = writer.Close()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://open.larksuite.com/open-apis/im/v1/images", &form)
-	if err != nil {
-		logger.Infof("[lark] image upload failed: create request: %v", err)
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	req.Header.Set("X-Image-Content-Type", contentType)
-	resp, err := s.httpClient.Do(req)
-	if err != nil {
-		logger.Infof("[lark] image upload failed: HTTP request: %v", err)
-		return "", err
-	}
-	defer resp.Body.Close()
-	var payload map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		logger.Infof("[lark] image upload failed: decode response: %v", err)
-		return "", err
-	}
-	if code, _ := int64Value(payload["code"]); code != 0 {
-		logger.Infof("[lark] image upload failed: API error code=%v msg=%v", payload["code"], payload["msg"])
-		return "", fmt.Errorf("lark image upload failed: %v", payload)
-	}
-	data, _ := payload["data"].(map[string]any)
-	imageKey := stringValue(data["image_key"])
-	logger.Infof("[lark] image upload ok: image_key=%s", imageKey)
-	return imageKey, nil
-}
-
-func (s *AdminServer) getLarkTenantAccessToken(ctx context.Context) (string, error) {
-	s.larkTokenMu.Lock()
-	if s.larkToken != "" && time.Now().Before(s.larkTokenExp) {
-		defer s.larkTokenMu.Unlock()
-		return s.larkToken, nil
-	}
-	s.larkTokenMu.Unlock()
-
-	tokenCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
-	requestBody, _ := json.Marshal(map[string]string{"app_id": s.cfg.LarkAppID, "app_secret": s.cfg.LarkAppToken})
-	req, err := http.NewRequestWithContext(tokenCtx, http.MethodPost, "https://open.larksuite.com/open-apis/auth/v3/tenant_access_token/internal", bytes.NewReader(requestBody))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.httpClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	var payload map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return "", err
-	}
-	if code, _ := int64Value(payload["code"]); code != 0 {
-		return "", fmt.Errorf("lark tenant_access_token failed: %v", payload)
-	}
-	token := stringValue(payload["tenant_access_token"])
-	if token == "" {
-		return "", fmt.Errorf("lark tenant_access_token missing")
-	}
-
-	expire := 7200
-	if e, ok := int64Value(payload["expire"]); ok && e > 0 {
-		expire = int(e)
-	}
-	s.larkTokenMu.Lock()
-	s.larkToken = token
-	s.larkTokenExp = time.Now().Add(time.Duration(expire-300) * time.Second)
-	s.larkTokenMu.Unlock()
-	return token, nil
 }
 
 func (s *AdminServer) recentDeviceImageRecord(deviceID string, since time.Time) *imageRecord {

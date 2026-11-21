@@ -494,3 +494,20 @@ func TestA2ASubAgentToolsExposeAllowedMCP(t *testing.T) {
 		}
 	}
 }
+
+func TestHomeAssistantToolsArePrivateChatTools(t *testing.T) {
+	agent := &Agent{cfg: Config{HomeAssistant: agentbuiltin.HomeAssistantConfig{URL: "https://ha.example.com", Token: "secret"}}}
+	for _, channel := range []string{"mobile", "tui", "lark_text", "wechat", "a2a"} {
+		names := toolNames(t, agent.toolsForChat(context.Background(), "session", "user", channel))
+		for _, name := range []string{"ha_devices", "ha_commands", "ha_control"} {
+			if names[name] != (channel != "a2a") {
+				t.Fatalf("channel %s tool %s = %v", channel, name, names[name])
+			}
+		}
+	}
+	for _, tools := range [][]tool.BaseTool{agent.generateTools(context.Background()), agent.subAgentTools(context.Background(), true, "")} {
+		if names := toolNames(t, tools); names["ha_control"] {
+			t.Fatal("home controls leaked to background generation or subagents")
+		}
+	}
+}

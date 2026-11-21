@@ -51,8 +51,8 @@ func TestWorkflowDefinitionsIncludeChatAndCronJobs(t *testing.T) {
 	hour := 8
 	minute := 0
 	cfg.Workflows = parseWorkflows(map[string]settingsWorkflowDef{
-		"study_monitor": {
-			Name: "学习状态监控", Enabled: true,
+		"device_reminder": {
+			Name: "设备提醒", Enabled: true,
 			Trigger: settingsWorkflowTrigger{Every: "10m", Timezone: "Asia/Shanghai", StartHour: 17, EndHour: 21},
 			Agent:   settingsWorkflowAgent{Name: "dispatch_agent", Mode: "react", MaxSteps: 6, Timeout: "150s"},
 		},
@@ -72,7 +72,7 @@ func TestWorkflowDefinitionsIncludeChatAndCronJobs(t *testing.T) {
 			t.Fatalf("workflow %s agent = %#v, want dispatch react agent", def.ID, def.Agent)
 		}
 	}
-	for _, want := range []string{"chat_react", "study_monitor", "morning_greeting"} {
+	for _, want := range []string{"chat_react", "device_reminder", "morning_greeting"} {
 		if !seen[want] {
 			t.Fatalf("workflow %q missing from %#v", want, defs)
 		}
@@ -84,8 +84,8 @@ func TestSchedulesUseCronWorkflowDefinitions(t *testing.T) {
 	hour := 8
 	minute := 0
 	cfg.Workflows = parseWorkflows(map[string]settingsWorkflowDef{
-		"study_monitor": {
-			Name: "学习状态监控", Enabled: true,
+		"device_reminder": {
+			Name: "设备提醒", Enabled: true,
 			Trigger: settingsWorkflowTrigger{Every: "10m", Timezone: "Asia/Shanghai", StartHour: 17, EndHour: 21},
 			Agent:   settingsWorkflowAgent{Name: "dispatch_agent", Mode: "react", MaxSteps: 6, Timeout: "150s"},
 		},

@@ -13,6 +13,7 @@ import (
 
 	"github.com/mnhkahn/xiaoli/internal/agent/modelcatalog"
 	agentruntime "github.com/mnhkahn/xiaoli/internal/agent/runtime"
+	agentbuiltin "github.com/mnhkahn/xiaoli/internal/agent/tool/builtin"
 )
 
 const (
@@ -502,6 +503,7 @@ func (c Config) RuntimeConfig(prompt string) (agentruntime.Config, error) {
 		LocalHistoryMaxMessages: c.Storage.HistoryMaxMessages,
 		ExternalMCPEndpoints:    mcpEndpoints,
 		BuiltinWebFetchEnabled:  c.Tools.WebFetch,
+		HomeAssistant:           agentbuiltin.HomeAssistantConfig{URL: c.secretValue("XIAOLI_HA_URL"), Token: c.secretValue("XIAOLI_HA_TOKEN")},
 		SkillRoots:              withWorkspaceSkillRoot(c.Skills.Roots),
 		EnabledSkills:           c.Skills.Enabled,
 		SkillExecGlobalBinDirs:  c.Skills.GlobalBinDirs,

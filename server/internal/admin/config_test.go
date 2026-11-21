@@ -405,3 +405,16 @@ func TestLoadConfigTimeoutDefaultsAllowNestedLLMRuns(t *testing.T) {
 	assert.Equal(t, 600*time.Second, cfg.ChatReact.Timeout)
 	assert.Equal(t, 600, cfg.A2A.TimeoutSeconds)
 }
+
+func TestHomeAssistantConfigFromEnvironment(t *testing.T) {
+	t.Setenv("XIAOLI_HA_URL", "https://ha.example.com/?external_auth=1")
+	t.Setenv("XIAOLI_HA_TOKEN", "private-token")
+	cfg := LoadConfig()
+	if cfg.HomeAssistant.URL != "https://ha.example.com/?external_auth=1" || cfg.HomeAssistant.Token != "private-token" || !cfg.HomeAssistant.Enabled() {
+		t.Fatal("Home Assistant configuration not loaded")
+	}
+	t.Setenv("XIAOLI_HA_TOKEN", "")
+	if LoadConfig().HomeAssistant.Enabled() {
+		t.Fatal("Home Assistant enabled without credentials")
+	}
+}

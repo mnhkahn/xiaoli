@@ -2577,6 +2577,10 @@ func (a *Agent) toolsForChat(ctx context.Context, memoryID string, deviceID stri
 		filter |= agentbuiltin.ToolBash
 	}
 	opts := agentbuiltin.ToolOptions{}
+	if a.cfg.HomeAssistant.Enabled() {
+		filter |= agentbuiltin.ToolHomeAssistant
+		opts.HomeAssistant = a.cfg.HomeAssistant
+	}
 	if a.cfg.BashConfig.Enabled && bashAllowedForChannel(channelName) {
 		opts.ShellConfig = &agentbuiltin.ShellConfig{
 			Timeout:        a.cfg.BashConfig.Timeout,

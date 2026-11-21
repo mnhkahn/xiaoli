@@ -2,30 +2,13 @@ package admin
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	agentmedia "github.com/mnhkahn/xiaoli/internal/agent/media"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 )
-
-type pairedVisionAnalyzer struct {
-	images   []agentmedia.VisionImage
-	question string
-}
-
-func (f *pairedVisionAnalyzer) Analyze(context.Context, string, string, []byte) (string, error) {
-	panic("expected multi image analysis")
-}
-func (f *pairedVisionAnalyzer) AnalyzeImages(_ context.Context, question string, images []agentmedia.VisionImage) (string, error) {
-	f.images = images
-	f.question = question
-	return "屏幕在聊天，相机里正在学习。", nil
-}
 
 func visionPairBody(t *testing.T, fields ...string) ([]byte, string) {
 	t.Helper()
@@ -49,15 +32,13 @@ func visionPairBody(t *testing.T, fields ...string) ([]byte, string) {
 	return body.Bytes(), writer.FormDataContentType()
 }
 
-func TestVisionExplainSendsCameraAndScreenTogether(t *testing.T) {
+func TestVisionExplainAcceptsSingleCameraImage(t *testing.T) {
 	cfg := testConfig()
 	cfg.DirectDeviceServer = true
 	cfg.DeviceAuthEnabled = false
 	srv := NewServer(cfg)
-	analyzer := &pairedVisionAnalyzer{}
-	srv.deviceHub.vision = analyzer
-	// The order on the wire must not swap the image labels.
-	body, contentType := visionPairBody(t, "screenshot", "image")
+	srv.deviceHub.vision = fakeVisionAnalyzer{answer: "桌子。"}
+	body, contentType := visionPairBody(t, "image")
 	req := httptest.NewRequest(http.MethodPost, "/mcp/vision/explain", bytes.NewReader(body))
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Device-Id", "device-1")
@@ -66,36 +47,21 @@ func TestVisionExplainSendsCameraAndScreenTogether(t *testing.T) {
 	if rr.Code != 200 {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body)
 	}
-	if len(analyzer.images) != 2 || string(analyzer.images[0].Body) != "image-bytes" || string(analyzer.images[1].Body) != "screenshot-bytes" {
-		t.Fatalf("images=%+v", analyzer.images)
-	}
-	if analyzer.images[0].Label != "相机照片" || analyzer.images[1].Label != "平板当前屏幕截图" {
-		t.Fatalf("labels=%+v", analyzer.images)
-	}
-	if !strings.Contains(analyzer.question, "正在做什么？") {
-		t.Fatalf("question=%s", analyzer.question)
-	}
 	var response map[string]any
 	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response["response"] != "屏幕在聊天，相机里正在学习。" {
+	if response["response"] != "桌子。" {
 		t.Fatal(response)
 	}
-	receipts, _, _ := srv.visionCapturePreview("device-1", srv.cfg.now().Add(-time.Minute))
-	if len(receipts) != 2 {
-		t.Fatalf("previews=%v", receipts)
+	receipts, question := srv.visionCapturePreview("device-1", srv.cfg.now().Add(-time.Minute))
+	if len(receipts) != 1 || question != "正在做什么？" {
+		t.Fatalf("previews=%v question=%s", receipts, question)
 	}
-	for i, item := range receipts {
-		rr := httptest.NewRecorder()
-		srv.handleImage(rr, httptest.NewRequest(http.MethodGet, item["url"], nil), nil)
-		if rr.Code != 200 || rr.Body.String() != string(analyzer.images[i].Body) || item["label"] != analyzer.images[i].Label {
-			t.Fatalf("preview=%v body=%s", item, rr.Body)
-		}
-	}
-	latest := srv.recentDeviceImageRecord("device-1", srv.cfg.now().Add(-time.Minute))
-	if latest == nil || string(latest.Body) != "image-bytes" {
-		t.Fatalf("latest=%v", latest)
+	rr = httptest.NewRecorder()
+	srv.handleImage(rr, httptest.NewRequest(http.MethodGet, receipts[0]["url"], nil), nil)
+	if rr.Code != 200 || rr.Body.String() != "image-bytes" {
+		t.Fatalf("image=%s", rr.Body)
 	}
 }
 
@@ -112,7 +78,7 @@ func TestVisionExplainRejectsAmbiguousOrOversizedImages(t *testing.T) {
 	}
 }
 
-func TestVisionExplainDoesNotSilentlyDropScreen(t *testing.T) {
+func TestVisionExplainRejectsLegacyScreenUpload(t *testing.T) {
 	cfg := testConfig()
 	cfg.DirectDeviceServer = true
 	cfg.DeviceAuthEnabled = false
@@ -124,7 +90,7 @@ func TestVisionExplainDoesNotSilentlyDropScreen(t *testing.T) {
 	req.Header.Set("Device-Id", "device-1")
 	rr := httptest.NewRecorder()
 	srv.ServeHTTP(rr, req)
-	if rr.Code != http.StatusServiceUnavailable {
+	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body)
 	}
 }

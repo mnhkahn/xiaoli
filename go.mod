@@ -12,6 +12,7 @@ require (
 	github.com/cloudwego/eino v0.9.2
 	github.com/cloudwego/eino-ext/components/model/openai v0.1.13
 	github.com/eino-contrib/jsonschema v1.0.3
+	github.com/gorilla/websocket v1.5.3
 	github.com/mnhkahn/gogogo v1.0.10-0.20260625154430-81489c2fb8fa
 	github.com/muesli/termenv v0.16.0
 	github.com/redis/go-redis/v9 v9.7.0

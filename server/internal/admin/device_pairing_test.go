@@ -11,7 +11,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-func TestAndroidPairingIssuesPerDeviceTokenAndAuthorizesWebSocket(t *testing.T) {
+func TestAndroidPairingIssuesMobileTokenWithoutDeviceWebSocketAccess(t *testing.T) {
 	cfg := testConfig()
 	cfg.DataDir = t.TempDir()
 	cfg.DeviceAuthEnabled = true
@@ -23,7 +23,7 @@ func TestAndroidPairingIssuesPerDeviceTokenAndAuthorizesWebSocket(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := `{"code":"` + code + `","device_id":"homework-tablet-1234","device_name":"小明的学习平板","device_kind":"android"}`
+	body := `{"code":"` + code + `","device_id":"mobile-1234","device_name":"手机","device_kind":"android"}`
 	req := httptest.NewRequest(http.MethodPost, "/xiaozhi/pair", strings.NewReader(body))
 	rr := httptest.NewRecorder()
 	srv.ServeHTTP(rr, req)
@@ -42,28 +42,37 @@ func TestAndroidPairingIssuesPerDeviceTokenAndAuthorizesWebSocket(t *testing.T) 
 	if paired.WebSocket.Token == "" || paired.WebSocket.Token == cfg.DeviceAuthKey {
 		t.Fatalf("pair token = %q, want a unique device token", paired.WebSocket.Token)
 	}
-	if !srv.deviceRegistry.Owns("logto-user-1", "homework-tablet-1234") {
+	if !srv.deviceRegistry.Owns("logto-user-1", "mobile-1234") {
 		t.Fatal("paired device is not bound to the Logto user that created the code")
+	}
+
+	if paired.WebSocket.URL != "" {
+		t.Fatalf("pairing advertised a device socket: %s", paired.WebSocket.URL)
+	}
+	mobileRequest := httptest.NewRequest(http.MethodGet, "/mobile/v1/sessions", nil)
+	mobileRequest.Header.Set("Device-Id", "mobile-1234")
+	mobileRequest.Header.Set("Authorization", "Bearer "+paired.WebSocket.Token)
+	mobileResponse := httptest.NewRecorder()
+	srv.ServeHTTP(mobileResponse, mobileRequest)
+	if mobileResponse.Code != http.StatusOK {
+		t.Fatalf("paired mobile API status=%d body=%s", mobileResponse.Code, mobileResponse.Body)
 	}
 
 	httpSrv := httptest.NewServer(srv)
 	defer httpSrv.Close()
 	u, _ := url.Parse(httpSrv.URL)
 	wsURL := "ws://" + u.Host + "/xiaozhi/v1/"
-	headers := http.Header{"Device-Id": []string{"homework-tablet-1234"}, "Authorization": []string{paired.WebSocket.Token}}
+	headers := http.Header{"Device-Id": []string{"mobile-1234"}, "Authorization": []string{paired.WebSocket.Token}}
 	conn, response, err := websocket.DefaultDialer.Dial(wsURL, headers)
-	if err != nil {
-		t.Fatalf("dial paired device: %v response=%v", err, response)
+	if err == nil {
+		conn.Close()
+		t.Fatal("paired mobile token authorized the legacy device socket")
 	}
-	defer conn.Close()
-	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"hello","features":{"mcp":true,"audio":false}}`)); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := conn.ReadMessage(); err != nil {
-		t.Fatalf("read paired hello: %v", err)
+	if response == nil || response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("paired socket status = %v, want 401", response)
 	}
 
-	badHeaders := http.Header{"Device-Id": []string{"homework-tablet-1234"}, "Authorization": []string{"wrong"}}
+	badHeaders := http.Header{"Device-Id": []string{"mobile-1234"}, "Authorization": []string{"wrong"}}
 	bad, response, err := websocket.DefaultDialer.Dial(wsURL, badHeaders)
 	if err == nil {
 		bad.Close()

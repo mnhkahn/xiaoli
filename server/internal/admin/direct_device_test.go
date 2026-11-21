@@ -77,33 +77,33 @@ func TestDirectVisionExplainUsesGoVisionModel(t *testing.T) {
 	}
 }
 
-func TestDirectVisionExplainAcceptsPairedAndroidDevice(t *testing.T) {
+func TestDirectVisionExplainRejectsPairedAndroidDevice(t *testing.T) {
 	cfg := testConfig()
 	cfg.DataDir = t.TempDir()
 	cfg.DirectDeviceServer = true
 	cfg.DeviceAuthEnabled = true
 	cfg.DeviceAuthKey = "legacy-token"
 	srv := NewServer(cfg)
-	srv.deviceHub.vision = fakeVisionAnalyzer{answer: "坐姿端正。"}
+	srv.deviceHub.vision = fakeVisionAnalyzer{answer: "画面清晰。"}
 
 	code, _, err := srv.deviceRegistry.CreatePairing("logto-user-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, token, err := srv.deviceRegistry.Claim(code, "homework-tablet-1234", "学习平板", "android")
+	_, token, err := srv.deviceRegistry.Claim(code, "mobile-1234", "手机", "android")
 	if err != nil {
 		t.Fatal(err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/mcp/vision/explain", strings.NewReader("jpeg-bytes"))
 	req.Header.Set("Content-Type", "image/jpeg")
-	req.Header.Set("Device-Id", "homework-tablet-1234")
+	req.Header.Set("Device-Id", "mobile-1234")
 	req.Header.Set("Authorization", "Bearer "+token)
 	rr := httptest.NewRecorder()
 
 	srv.ServeHTTP(rr, req)
 
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d body=%s", rr.Code, http.StatusOK, rr.Body.String())
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want %d body=%s", rr.Code, http.StatusForbidden, rr.Body.String())
 	}
 }
 

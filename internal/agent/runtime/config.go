@@ -3,6 +3,7 @@ package runtime
 import (
 	"time"
 
+	agentbuiltin "github.com/mnhkahn/xiaoli/internal/agent/tool/builtin"
 	agentworkflow "github.com/mnhkahn/xiaoli/internal/agent/workflow"
 )
 
@@ -40,6 +41,7 @@ type MCPEndpoint struct {
 }
 
 type Config struct {
+	HomeAssistant           agentbuiltin.HomeAssistantConfig
 	LLMURL                  string
 	LLMAPIKey               string
 	LLMModel                string
